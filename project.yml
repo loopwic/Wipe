@@ -1,0 +1,56 @@
+name: Wipe
+options:
+  bundleIdPrefix: com.loopwic
+  deploymentTarget:
+    macOS: "14.0"
+  developmentLanguage: en
+  xcodeVersion: "26.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_APPROACHABLE_CONCURRENCY: YES
+    SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+    LOCALIZATION_PREFERS_STRING_CATALOGS: YES
+    CODE_SIGN_IDENTITY: "-"
+    GENERATE_INFOPLIST_FILE: YES
+    MARKETING_VERSION: 1.0.0
+    CURRENT_PROJECT_VERSION: 1
+fileGroups: [Design, README.md, README.zh-Hans.md, LICENSE]
+targets:
+  Wipe:
+    type: application
+    platform: macOS
+    sources:
+      - path: Wipe
+        excludes: [Studio]
+      - path: Wipe/Studio
+        type: folder
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.loopwic.Wipe
+        SWIFT_EMIT_LOC_STRINGS: YES
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
+        INFOPLIST_KEY_NSHumanReadableCopyright: "© 2026 loopwic"
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_HARDENED_RUNTIME: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+  WipeTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources: [WipeTests]
+    dependencies:
+      - target: Wipe
+schemes:
+  Wipe:
+    build:
+      targets:
+        Wipe: all
+        WipeTests: [test]
+    test:
+      targets: [WipeTests]
+    run:
+      config: Debug
+    archive:
+      config: Release

@@ -1,0 +1,91 @@
+#include <metal_stdlib>
+using namespace metal;
+
+// Integrate the tangent to a rounded rectangle over one square pixel.
+// The two projected half-widths give a trapezoid (a ramp on axis). This
+// preserves a subpixel line when it becomes nearly parallel to a row.
+static float rectCoverage(float2 xy, float2 halfSize, float radius, float2 dx, float2 dy) {
+    float2 q = abs(xy) - halfSize + radius;
+    float2 outer = max(q, 0.0);
+    float arc = length(outer);
+    float sd = arc + min(max(q.x, q.y), 0.0) - radius;
+    float2 normal = sign(xy) * (arc > 0.0 ? outer / arc :
+                               (q.x > q.y ? float2(1, 0) : float2(0, 1)));
+    float2 width = abs(float2(dot(normal, dx), dot(normal, dy)));
+    float a = max(max(width.x, width.y), 1e-6);
+    float b = min(width.x, width.y);
+    float d = abs(sd);
+    float tail = max(0.5 * (a + b) - d, 0.0);
+    float area = d <= 0.5 * (a - b) ? 0.5 - d / a : tail * tail / max(2.0 * a * b, 1e-12);
+    return sd < 0.0 ? 1.0 - area : area;
+}
+
+// Same contours as build_model.py, in millimetres about the OLED centre.
+// Only the wallpaper is mip-filtered. No sample ever spans the black bezel.
+static float3 emission(texture2d<float> wallpaper, float3x3 panel, float2 pixel) {
+    float3 h = panel * float3(pixel, 1);
+    // h.z is inverse camera depth. Reject off-plane rays at the camera's
+    // near and far limits before dividing at a grazing angle.
+    if (h.z < 0.5 || h.z > 2.0) return 0.0;
+    float2 xy = h.xy / h.z;
+    float2 dx = (panel[0].xy - xy * panel[0].z) / h.z;
+    float2 dy = (panel[1].xy - xy * panel[1].z) / h.z;
+    constexpr float2 panelSize(302.4, 198.6);
+    if (any(abs(xy) > 0.5 * (panelSize + abs(dx) + abs(dy)))) return 0.0;
+    float coverage = rectCoverage(xy, panelSize * 0.5, 7.8, dx, dy);
+    float2 island = xy - float2(0, 94.45);
+    coverage *= 1.0 - rectCoverage(island, float2(5.9, 2.82), 2.819, dx, dy);
+    constexpr sampler filterMap(coord::normalized, address::clamp_to_edge,
+                                filter::linear, mip_filter::linear, max_anisotropy(4));
+    float2 scale = float2(1, -1) / panelSize;
+    return coverage * wallpaper.sample(filterMap, xy * scale + 0.5, gradient2d(dx * scale, dy * scale)).rgb;
+}
+
+// Resolve in linear light before applying the display transfer function.
+// CAMetalLayer expects premultiplied colour, including at the silhouette.
+kernel void resolveStudio(texture2d<float, access::sample> scene [[texture(0)]],
+                          texture2d<float, access::write> drawable [[texture(1)]],
+                          texture2d<float, access::read_write> sum [[texture(2)]],
+                          texture2d<float, access::sample> wallpaper [[texture(3)]],
+                          constant float4& params [[buffer(0)]],
+                          constant float3x3& panel [[buffer(1)]],
+                          uint2 p [[thread_position_in_grid]]) {
+    if (p.x >= drawable.get_width() || p.y >= drawable.get_height()) return;
+    constexpr sampler linearFilter(coord::normalized, address::clamp_to_edge, filter::linear);
+    float2 size = float2(drawable.get_width(), drawable.get_height());
+    float2 uv = (float2(p) + 0.5) / size;
+    float4 rgb;
+    if (params.y == 1) {
+        // Cover the pixel footprint in the current frame, including alpha
+        // at the case silhouette. A fixed pattern avoids temporal shimmer.
+        float2 a = float2(0.395, 0.135) / size;
+        float2 b = float2(-0.135, 0.395) / size;
+        rgb = (scene.sample(linearFilter, uv + a) + scene.sample(linearFilter, uv - a)
+             + scene.sample(linearFilter, uv + b) + scene.sample(linearFilter, uv - b)) * 0.25;
+    } else {
+        // At rest, the camera already provides eight distinct samples.
+        rgb = scene.sample(linearFilter, uv);
+    }
+    if (params.x > 0) rgb += sum.read(p);
+    if (params.x + 1 < params.y) {
+        sum.write(rgb, p);
+        return;
+    }
+    rgb /= params.y;
+    float a = saturate(rgb.a);
+    float3 color = max(rgb.rgb / max(a, 0.0001), 0.0);
+    color += params.w * emission(wallpaper, panel, float2(p) + 0.5 - size * 0.5);
+    float3 shoulder = 0.68 + 0.32 * (1.0 - exp(-max(color-0.68, 0.0) / 0.32));
+    color = select(color, shoulder, color > 0.68);
+    float3 srgb = select(12.92 * color, 1.055 * pow(color, float3(1.0/2.4)) - 0.055, color > 0.0031308);
+    // Reveal the real window underneath at the limits of a magnified
+    // viewport. Keep all pixels of an uncropped laptop fully opaque.
+    float2 distance = min(float2(p) + 0.5, size - float2(p) - 0.5);
+    float zoom = smoothstep(1.0, 1.22, params.z);
+    float feather = size.y * mix(0.025, 0.19, zoom);
+    float top = smoothstep(0.0, feather * 0.72, float(p.y));
+    float bottom = smoothstep(0.0, feather, size.y - 1.0 - float(p.y));
+    float sides = smoothstep(0.5, feather * 0.64, distance.x);
+    a *= top * bottom * sides;
+    drawable.write(float4(srgb * a, a), p);
+}
